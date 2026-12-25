@@ -7,6 +7,10 @@ on:
         description: 'Pull latest BakaSU commit instead of pinned submodule'
         type: boolean
         default: true
+      publish_release:
+        description: 'Publish a GitHub Release (non-master builds are pre-releases)'
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -77,6 +81,7 @@ jobs:
         archive: false
 
     - name: Publish GitHub Release
+      if: ${{ github.event.inputs.publish_release != 'false' }}
       env:
         GH_TOKEN: ${{ github.token }}
         UPDATE_BAKASU: ${{ github.event.inputs.update_bakasu }}
@@ -84,7 +89,7 @@ jobs:
         set -euo pipefail
         BAKASU_CODE=$(sed -n 's/^-- BakaSU version code: //p' build.log | head -n1)
         BAKASU_NAME=$(sed -n 's/^-- BakaSU version name: //p' build.log | head -n1)
-        BAKASU_COMMIT=$(git -C KernelSU rev-parse --short HEAD)
+        BAKASU_COMMIT=$(git -C KernelSU rev-parse --short=8 HEAD)
         if [ -z "$BAKASU_CODE" ] || [ -z "$BAKASU_NAME" ]; then
           echo "::error::BakaSU version not found in build.log"
           exit 1
@@ -100,9 +105,17 @@ jobs:
           "- update_bakasu: $UPDATE_BAKASU" \
           "- SHA-256: $SHA256" > release-notes.md
 
+        RELEASE_FLAGS=()
+        if [ "$GITHUB_REF" != "refs/heads/master" ]; then
+          RELEASE_FLAGS+=(--prerelease)
+          printf '%s\n' "" \
+            "**Warning: unmerged build** from \`$GITHUB_REF_NAME\`, not \`master\`. For testing only." >> release-notes.md
+        fi
+
         gh release create "bakasu-${BAKASU_CODE}-${{ github.run_number }}" \
           AnyKernel3/A04s-AnyKernel3.zip \
           AnyKernel3/A04s-AnyKernel3.zip.sha256 \
           --target "${{ github.sha }}" \
           --title "A04s Kernel — BakaSU ${BAKASU_CODE} (${BAKASU_NAME})" \
-          --notes-file release-notes.md
+          --notes-file release-notes.md \
+          "${RELEASE_FLAGS[@]}"
