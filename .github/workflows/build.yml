@@ -11,6 +11,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
     - uses: actions/checkout@v6
       with:
@@ -56,10 +58,11 @@ jobs:
 
     - name: Configure and make
       run: |
+        set -o pipefail
         mkdir -p out
         ./scripts/kconfig/merge_config.sh -O out/ -m arch/arm64/configs/exynos850-a04sxx_defconfig arch/arm64/configs/lesdieuxx.config
         make ARCH=arm64 LLVM=1 O=out olddefconfig
-        make ARCH=arm64 LLVM=1 O=out -j$(nproc)
+        make ARCH=arm64 LLVM=1 O=out -j$(nproc) 2>&1 | tee build.log
 
     - name: Create AnyKernel3 archive
       run: |
@@ -72,3 +75,34 @@ jobs:
       with:
         path: AnyKernel3/A04s-AnyKernel3.zip
         archive: false
+
+    - name: Publish GitHub Release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        UPDATE_BAKASU: ${{ github.event.inputs.update_bakasu }}
+      run: |
+        set -euo pipefail
+        BAKASU_CODE=$(sed -n 's/^-- BakaSU version code: //p' build.log | head -n1)
+        BAKASU_NAME=$(sed -n 's/^-- BakaSU version name: //p' build.log | head -n1)
+        BAKASU_COMMIT=$(git -C KernelSU rev-parse --short HEAD)
+        if [ -z "$BAKASU_CODE" ] || [ -z "$BAKASU_NAME" ]; then
+          echo "::error::BakaSU version not found in build.log"
+          exit 1
+        fi
+
+        (cd AnyKernel3 && sha256sum A04s-AnyKernel3.zip > A04s-AnyKernel3.zip.sha256)
+        SHA256=$(cut -d' ' -f1 AnyKernel3/A04s-AnyKernel3.zip.sha256)
+
+        printf '%s\n' \
+          "- BakaSU version code: $BAKASU_CODE" \
+          "- BakaSU version name: $BAKASU_NAME" \
+          "- BakaSU commit: $BAKASU_COMMIT" \
+          "- update_bakasu: $UPDATE_BAKASU" \
+          "- SHA-256: $SHA256" > release-notes.md
+
+        gh release create "bakasu-${BAKASU_CODE}-${{ github.run_number }}" \
+          AnyKernel3/A04s-AnyKernel3.zip \
+          AnyKernel3/A04s-AnyKernel3.zip.sha256 \
+          --target "${{ github.sha }}" \
+          --title "A04s Kernel — BakaSU ${BAKASU_CODE} (${BAKASU_NAME})" \
+          --notes-file release-notes.md
