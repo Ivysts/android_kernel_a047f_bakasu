@@ -92,6 +92,20 @@ jobs:
         [ "$new" != "$current" ] || done_ "no change ($current)"
         [ "$DRY_RUN" != true ] || done_ "dry run: would propose $current -> $new on $branch"
 
+        # Closes older open sync PRs of this component, so only the newest awaits review.
+        # Their branches and pre-releases are kept.
+        close_superseded() {
+          local old n
+          old=$(PREFIX="${branch%"$new"}" KEEP="$branch" gh pr list --repo "$GITHUB_REPOSITORY" --base "$BASE_BRANCH" \
+            --state open --limit 100 --json number,headRefName,isCrossRepository \
+            --jq '.[] | select((.isCrossRepository | not) and (.headRefName | startswith(env.PREFIX)) and .headRefName != env.KEEP) | .number') \
+            || { echo "::warning::$COMPONENT: cannot list older PRs"; return 0; }
+          for n in $old; do
+            gh pr close "$n" --repo "$GITHUB_REPOSITORY" --comment "Superseded by $1" \
+              || echo "::warning::$COMPONENT: cannot close PR #$n"
+          done
+        }
+
         # Skips when the tag already exists.
         publish_release() {
           local tags out
@@ -113,7 +127,10 @@ jobs:
           --jq '.[0] // empty | "\(.state) \(.url)"') || skip "cannot list PRs"
         if [ -n "$pr" ]; then
           # Retries a release that failed after its PR was opened.
-          [ "${pr%% *}" != OPEN ] || publish_release "${pr#* }"
+          if [ "${pr%% *}" = OPEN ]; then
+            close_superseded "${pr#* }"
+            publish_release "${pr#* }"
+          fi
           done_ "PR for $branch was already decided"
         fi
 
@@ -134,4 +151,6 @@ jobs:
           skip "PR not created: $out"
         fi
         echo "$COMPONENT: opened $out" | tee -a "$GITHUB_STEP_SUMMARY"
-        publish_release "$(tail -n1 <<<"$out")"
+        url=$(tail -n1 <<<"$out")
+        close_superseded "$url"
+        publish_release "$url"

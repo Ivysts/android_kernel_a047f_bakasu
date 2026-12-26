@@ -15,6 +15,7 @@ build workflow a `pull_request` trigger; `build.yml` currently runs only by manu
 
 ## Sync pre-releases
 Each new sync PR also gets a notes-only pre-release (`bakasu-sync-<commit>` or `susfs-drift-v<version>`).
+A newer sync PR closes the older open one for the same component.
 Nothing is built. If the tag already exists, no release is created. Closing the PR does not delete it.
 
 ## Releases
