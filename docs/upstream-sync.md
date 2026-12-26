@@ -1,11 +1,12 @@
 # Upstream sync and releases
 
-## Setup
-1. Merge the seed PR (`bakasu/version.txt`, `susfs/version.txt`, `release.yml`) into `perf-exynos850`.
-2. Merge the workflow PR into `master`. Schedules and manual dispatch only work from the default branch.
-3. In the Actions tab, enable workflows if GitHub asks (this repo is a fork).
-4. Settings > Actions > General: enable "Allow GitHub Actions to create and approve pull requests".
-5. Run "Upstream sync and drift check" with `dry_run` on, then once with it off.
+## What it checks
+Daily at 06:00 UTC, against the version files on `BASE_BRANCH` (`perf-exynos850`):
+- BakaSU: the newest upstream commit, recorded in `bakasu/version.txt`.
+- SuSFS: the version on `gki-android12-5.10`, against `susfs/version.txt`.
+
+Manual runs have a `dry_run` option that only reports. PR creation needs
+"Allow GitHub Actions to create and approve pull requests" in Settings > Actions > General.
 
 ## PRs and CI
 PRs opened with `GITHUB_TOKEN` do not trigger other workflows. For that, add a `SYNC_TOKEN`
@@ -13,7 +14,7 @@ secret (GitHub App token or PAT with contents and pull request write access) and
 build workflow a `pull_request` trigger; `build.yml` currently runs only by manual dispatch.
 
 ## Sync pre-releases
-Each new sync PR also gets a notes-only pre-release (`bakasu-sync-<tag>` or `susfs-drift-v<version>`).
+Each new sync PR also gets a notes-only pre-release (`bakasu-sync-<commit>` or `susfs-drift-v<version>`).
 Nothing is built. If the tag already exists, no release is created. Closing the PR does not delete it.
 
 ## Releases
