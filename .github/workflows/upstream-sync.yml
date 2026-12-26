@@ -79,10 +79,10 @@ jobs:
           new=$(sed -nE 's/^#define SUSFS_VERSION "v?([0-9]+(\.[0-9]+)+)".*/\1/p' <<<"$header" | head -n1)
           [ -n "$new" ] || skip "no SUSFS_VERSION in upstream response"
           file=susfs/candidate-version.txt
-          branch="chore/susfs-drift-v$new"
-          title="chore: SuSFS drift $current -> $new (manual review)"
-          release_tag="susfs-drift-v$new"
-          release_title="UNVERIFIED SuSFS drift: $new (pinned $current)"
+          branch="chore/test-susfs-drift-v$new"
+          title="[TEST] chore: SuSFS drift $current -> $new (manual review)"
+          release_tag="test-susfs-drift-v$new"
+          release_title="[TEST] SuSFS drift $new: do not use"
           notes="**Unverified drift** from pinned SuSFS \`$current\`: upstream reports \`$new\`. Nothing was ported, built or tested."
           body="Upstream \`$SUSFS_BRANCH\` reports SuSFS \`$new\`; this tree is pinned at \`$current\`.
 
