@@ -1,0 +1,137 @@
+name: Upstream sync and drift check
+
+# Opens PRs for manual review, each with a notes-only pre-release.
+# It never merges, builds or flashes.
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Only report; do not push branches or open PRs'
+        type: boolean
+        default: false
+
+env:
+  BASE_BRANCH: test-sync-base
+  BAKASU_REPO: Baka-SU/BakaSU
+  # Upstream kernel-4.19 is no longer maintained, so read a GKI branch.
+  SUSFS_BRANCH: gki-android12-5.10
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: ${{ matrix.job }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - component: bakasu
+          job: check-bakasu
+        - component: susfs
+          job: check-susfs-pin
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        # Optional PAT or GitHub App token, so that PRs can trigger other workflows.
+        token: ${{ secrets.SYNC_TOKEN || github.token }}
+
+    - name: Check upstream
+      env:
+        COMPONENT: ${{ matrix.component }}
+        GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
+        DRY_RUN: ${{ inputs.dry_run || 'false' }}
+      run: |
+        set -euo pipefail
+        skip() { echo "::warning::$COMPONENT: $*"; exit 0; }
+        done_() { echo "$COMPONENT: $*" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
+
+        git fetch -q --depth=1 origin "$BASE_BRANCH" || skip "cannot fetch $BASE_BRANCH"
+        git checkout -q FETCH_HEAD
+        [ -f "$COMPONENT/version.txt" ] || skip "$COMPONENT/version.txt is missing on $BASE_BRANCH"
+        current=$(tr -d '[:space:]' < "$COMPONENT/version.txt")
+
+        if [ "$COMPONENT" = bakasu ]; then
+          # Releases are tags too; reading tags over git has no API rate limit.
+          refs=$(git ls-remote --tags --refs "https://github.com/$BAKASU_REPO") || skip "cannot reach $BAKASU_REPO"
+          new=$(sed 's#.*refs/tags/##' <<<"$refs" | { grep -E '^v[0-9]+(\.[0-9]+)*$' || true; } | sort -V | tail -n1)
+          [ -n "$new" ] || skip "no version tags found"
+          file=bakasu/version.txt
+          branch="chore/test-bakasu-$new"
+          title="[TEST] chore: BakaSU $current -> $new"
+          release_tag="test-bakasu-sync-$new"
+          release_title="[TEST] BakaSU $new: do not use"
+          notes="Upstream BakaSU \`$new\` detected (recorded: \`$current\`). Notes only: no kernel was built or tested."
+          body="Upstream [$BAKASU_REPO](https://github.com/$BAKASU_REPO) has tag \`$new\` (recorded: \`$current\`).
+
+        This only updates the recorded version. It does not move the KernelSU submodule or the release pin."
+        else
+          url="https://gitlab.com/simonpunk/susfs4ksu/-/raw/$SUSFS_BRANCH/kernel_patches/include/linux/susfs.h"
+          header=$(curl -fsSL --retry 2 --max-time 60 "$url") || skip "cannot read upstream susfs.h"
+          new=$(sed -nE 's/^#define SUSFS_VERSION "v?([0-9]+(\.[0-9]+)+)".*/\1/p' <<<"$header" | head -n1)
+          [ -n "$new" ] || skip "no SUSFS_VERSION in upstream response"
+          file=susfs/candidate-version.txt
+          branch="chore/susfs-drift-v$new"
+          title="chore: SuSFS drift $current -> $new (manual review)"
+          release_tag="susfs-drift-v$new"
+          release_title="UNVERIFIED SuSFS drift: $new (pinned $current)"
+          notes="**Unverified drift** from pinned SuSFS \`$current\`: upstream reports \`$new\`. Nothing was ported, built or tested."
+          body="Upstream \`$SUSFS_BRANCH\` reports SuSFS \`$new\`; this tree is pinned at \`$current\`.
+
+        **Manual review needed** of VFS, syscall and inline hook changes before any port. \`susfs/version.txt\` is unchanged."
+        fi
+
+        [ "$new" != "$current" ] || done_ "no change ($current)"
+        [ "$DRY_RUN" != true ] || done_ "dry run: would propose $current -> $new on $branch"
+
+        # Skips when the tag already exists.
+        publish_release() {
+          local tags out
+          tags=$(git ls-remote --tags origin "refs/tags/$release_tag") || skip "cannot list tags"
+          [ -z "$tags" ] || done_ "release tag $release_tag already exists"
+          if ! out=$(gh release create "$release_tag" --repo "$GITHUB_REPOSITORY" --target "$branch" \
+              --prerelease --title "$release_title" --notes "$notes"$'\n\n'"Review: $1" 2>&1); then
+            if grep -qiE 'rate limit|HTTP 5[0-9][0-9]' <<<"$out"; then
+              skip "release not created, will retry: $out"
+            fi
+            echo "::error::Release $release_tag not created: $out"
+            exit 1
+          fi
+          done_ "published $out"
+        }
+
+        # One PR per version: a closed or merged PR means it was already decided.
+        pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state all --json state,url \
+          --jq '.[0] // empty | "\(.state) \(.url)"') || skip "cannot list PRs"
+        if [ -n "$pr" ]; then
+          # Retries a release that failed after its PR was opened.
+          [ "${pr%% *}" != OPEN ] || publish_release "${pr#* }"
+          done_ "PR for $branch was already decided"
+        fi
+
+        heads=$(git ls-remote --heads origin "$branch") || skip "cannot list branches"
+        if [ -z "$heads" ]; then
+          git checkout -q -b "$branch"
+          echo "$new" > "$file"
+          git add "$file"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm "$title"
+          git push -q origin "$branch"
+        fi
+
+        if ! out=$(gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE_BRANCH" --head "$branch" --title "$title" --body "$body" 2>&1); then
+          if grep -qi 'not permitted to create' <<<"$out"; then
+            echo "::error::Enable Settings > Actions > General > 'Allow GitHub Actions to create and approve pull requests'."
+            exit 1
+          fi
+          skip "PR not created: $out"
+        fi
+        echo "$COMPONENT: opened $out" | tee -a "$GITHUB_STEP_SUMMARY"
+        publish_release "$(tail -n1 <<<"$out")"
