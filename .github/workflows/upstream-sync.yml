@@ -96,9 +96,10 @@ jobs:
         # Their branches and pre-releases are kept.
         close_superseded() {
           local old n
-          old=$(PREFIX="${branch%"$new"}" KEEP="$branch" gh pr list --repo "$GITHUB_REPOSITORY" --base "$BASE_BRANCH" \
+          old=$(gh pr list --repo "$GITHUB_REPOSITORY" --base "$BASE_BRANCH" \
             --state open --limit 100 --json number,headRefName,isCrossRepository \
-            --jq '.[] | select((.isCrossRepository | not) and (.headRefName | startswith(env.PREFIX)) and .headRefName != env.KEEP) | .number') \
+            | jq -r --arg prefix "${branch%"$new"}" --arg keep "$branch" \
+              '.[] | select((.isCrossRepository | not) and (.headRefName | startswith($prefix)) and .headRefName != $keep) | .number') \
             || { echo "::warning::$COMPONENT: cannot list older PRs"; return 0; }
           for n in $old; do
             gh pr close "$n" --repo "$GITHUB_REPOSITORY" --comment "Superseded by $1" \
