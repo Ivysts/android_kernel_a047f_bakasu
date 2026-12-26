@@ -54,19 +54,40 @@ jobs:
         path: toolchain
         key: ${{ runner.os }}-clang
 
+    # A new key each run so the cache is always saved; restore takes the newest one.
+    - name: Restore ccache
+      uses: actions/cache/restore@v6
+      with:
+        path: .ccache
+        key: ${{ runner.os }}-ccache-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: ${{ runner.os }}-ccache-
+
     - name: Create environment
       run: |
         echo "${{ github.workspace }}/toolchain/clang-r596125/bin/" >> $GITHUB_PATH
         sudo apt update
-        sudo apt-get install -y git-core gnupg flex bc bison build-essential zip curl cpio zlib1g-dev libc6-dev-i386 x11proto-core-dev libx11-dev lib32z1-dev libgl1-mesa-dev libxml2-utils xsltproc unzip fontconfig
+        sudo apt-get install -y git-core gnupg flex bc bison build-essential zip curl cpio zlib1g-dev libc6-dev-i386 x11proto-core-dev libx11-dev lib32z1-dev libgl1-mesa-dev libxml2-utils xsltproc unzip fontconfig ccache
 
     - name: Configure and make
+      env:
+        CCACHE_DIR: ${{ github.workspace }}/.ccache
+        CCACHE_MAXSIZE: 1G
+        # The toolchain is downloaded again if its cache expires, so do not rely on file times.
+        CCACHE_COMPILERCHECK: '%compiler% --version'
       run: |
         set -o pipefail
         mkdir -p out
         ./scripts/kconfig/merge_config.sh -O out/ -m arch/arm64/configs/exynos850-a04sxx_defconfig arch/arm64/configs/lesdieuxx.config
-        make ARCH=arm64 LLVM=1 O=out olddefconfig
-        make ARCH=arm64 LLVM=1 O=out -j$(nproc) 2>&1 | tee build.log
+        make ARCH=arm64 LLVM=1 CC="ccache clang" O=out olddefconfig
+        ccache -z
+        make ARCH=arm64 LLVM=1 CC="ccache clang" O=out -j$(nproc) 2>&1 | tee build.log
+        ccache -s
+
+    - name: Save ccache
+      uses: actions/cache/save@v6
+      with:
+        path: .ccache
+        key: ${{ runner.os }}-ccache-${{ github.run_id }}-${{ github.run_attempt }}
 
     - name: Create AnyKernel3 archive
       run: |
