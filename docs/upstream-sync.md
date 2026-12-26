@@ -19,15 +19,13 @@ A newer sync PR closes the older open one for the same component.
 Nothing is built. If the tag already exists, no release is created. Closing the PR does not delete it.
 
 ## Releases
-Push a tag such as `v1-o2-20261226` on `master`, or dispatch "Release -O2 kernel".
+Run the build workflow (`build.yml`) by hand with `publish_release` on.
 Releases are always pre-releases. After on-device checks, untick "Set as a pre-release" by hand.
-The build produces `Image` and an AnyKernel3 zip, not `boot.img` or an Odin `.tar`.
+The release has the AnyKernel3 zip and its SHA-256, not `boot.img` or an Odin `.tar`.
 
-`bakasu/version.txt` only records a version. The release build uses `BAKASU_REF` in `release.yml`.
+`bakasu/version.txt` only records a version. It does not change what `build.yml` builds.
 `BASE_BRANCH` is set at the top of `upstream-sync.yml`.
 
 ## Rollback
 Keep the `BLK_WBT` (`0b6205fc`) zip offline and flash it from recovery if the `-O2` build fails.
-Nothing reverts to it automatically. To publish it, dispatch the release workflow with
-`ref=0b6205fc`, a tag such as `v1-wbt-rollback`, and `allow_non_o2` on.
-Actions artifacts expire, so keep a local copy.
+Nothing reverts to it automatically. Actions artifacts expire, so keep a local copy.
