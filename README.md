@@ -4,7 +4,7 @@ Source is based on `SF` binary kernel.
 
 # Download
 
-Get them from [releases](https://github.com/lesdieuxx/android_kernel_a047f_bakasu/releases) or from the latest [Kernel build CI](https://github.com/lesdieuxx/android_kernel_a047f_bakasu/actions).
+Get them from [releases](https://github.com/Ivysts/android_kernel_a047f_bakasu/releases) or from the latest [Kernel build CI](https://github.com/Ivysts/android_kernel_a047f_bakasu/actions).
 
 # Flashing
 
