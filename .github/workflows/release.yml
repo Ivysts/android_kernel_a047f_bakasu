@@ -12,7 +12,7 @@ on:
         type: string
       ref:
         description: 'Branch or commit to build'
-        default: perf-exynos850
+        default: master
         type: string
       allow_non_o2:
         description: 'Publish a build without -O2 (BLK_WBT rollback, ref 0b6205fc)'

@@ -8,7 +8,7 @@ on:
         type: boolean
         default: true
       publish_release:
-        description: 'Publish a GitHub Release (non-master builds are pre-releases)'
+        description: 'Publish a GitHub pre-release'
         type: boolean
         default: true
 
@@ -105,9 +105,8 @@ jobs:
           "- update_bakasu: $UPDATE_BAKASU" \
           "- SHA-256: $SHA256" > release-notes.md
 
-        RELEASE_FLAGS=()
+        # Every build stays a pre-release until it is checked on the device.
         if [ "$GITHUB_REF" != "refs/heads/master" ]; then
-          RELEASE_FLAGS+=(--prerelease)
           printf '%s\n' "" \
             "**Warning: unmerged build** from \`$GITHUB_REF_NAME\`, not \`master\`. For testing only." >> release-notes.md
         fi
@@ -118,4 +117,4 @@ jobs:
           --target "${{ github.sha }}" \
           --title "A04s Kernel — BakaSU ${BAKASU_CODE} (${BAKASU_NAME})" \
           --notes-file release-notes.md \
-          "${RELEASE_FLAGS[@]}"
+          --prerelease

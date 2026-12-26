@@ -13,7 +13,7 @@ on:
         default: false
 
 env:
-  BASE_BRANCH: perf-exynos850
+  BASE_BRANCH: master
   BAKASU_REPO: Baka-SU/BakaSU
   # Upstream kernel-4.19 is no longer maintained, so read a GKI branch.
   SUSFS_BRANCH: gki-android12-5.10
