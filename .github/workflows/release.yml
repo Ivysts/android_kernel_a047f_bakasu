@@ -1,0 +1,154 @@
+name: Release -O2 kernel
+
+# Runs only on a release tag or a manual dispatch. Every release is a pre-release.
+on:
+  push:
+    tags: ['v*-o2-*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag, e.g. v1-o2-20261226'
+        required: true
+        type: string
+      ref:
+        description: 'Branch or commit to build'
+        default: perf-exynos850
+        type: string
+      allow_non_o2:
+        description: 'Publish a build without -O2 (BLK_WBT rollback, ref 0b6205fc)'
+        type: boolean
+        default: false
+
+env:
+  # BakaSU commit used by the tested builds. Change it here after reviewing an update.
+  BAKASU_REF: 4ccbfff0
+  BASELINE_COMMIT: d2a63327
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      sha: ${{ steps.meta.outputs.sha }}
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        ref: ${{ inputs.ref || github.sha }}
+        fetch-depth: 0
+        submodules: recursive
+
+    - name: Check tag and pin BakaSU
+      id: meta
+      env:
+        TAG: ${{ inputs.tag || github.ref_name }}
+        ALLOW_NON_O2: ${{ inputs.allow_non_o2 || 'false' }}
+      run: |
+        set -euo pipefail
+        [[ "$TAG" =~ ^v[0-9A-Za-z._-]+$ ]] || { echo "::error::Invalid tag"; exit 1; }
+        if [ "$ALLOW_NON_O2" != true ] && [[ "$TAG" != *-o2-* ]]; then
+          echo "::error::Tag must match v*-o2-*"; exit 1
+        fi
+        git -C KernelSU fetch -q --tags origin
+        git -C KernelSU fetch -q origin HEAD
+        git -C KernelSU checkout -q "$BAKASU_REF"
+        echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+        echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore cached clang
+      id: clang
+      uses: actions/cache/restore@v6
+      with:
+        path: toolchain
+        key: ${{ runner.os }}-clang
+
+    - name: Clone aosp clang
+      if: steps.clang.outputs.cache-hit != 'true'
+      run: |
+        git clone --filter=blob:none --no-checkout --sparse --depth=1 https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/ toolchain
+        cd toolchain
+        git sparse-checkout set clang-r596125
+        git checkout
+
+    - name: Create environment
+      run: |
+        echo "${{ github.workspace }}/toolchain/clang-r596125/bin/" >> "$GITHUB_PATH"
+        sudo apt update
+        sudo apt-get install -y git-core gnupg flex bc bison build-essential zip curl cpio zlib1g-dev libc6-dev-i386 x11proto-core-dev libx11-dev lib32z1-dev libgl1-mesa-dev libxml2-utils xsltproc unzip fontconfig
+
+    - name: Configure and make
+      env:
+        ALLOW_NON_O2: ${{ inputs.allow_non_o2 || 'false' }}
+      run: |
+        set -euo pipefail
+        mkdir -p out
+        ./scripts/kconfig/merge_config.sh -O out/ -m arch/arm64/configs/exynos850-a04sxx_defconfig arch/arm64/configs/lesdieuxx.config
+        make ARCH=arm64 LLVM=1 O=out olddefconfig
+        if [ "$ALLOW_NON_O2" != true ] && ! grep -q '^CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y' out/.config; then
+          echo "::error::This ref does not build with -O2"; exit 1
+        fi
+        make ARCH=arm64 LLVM=1 O=out -j$(nproc) 2>&1 | tee build.log
+
+    - name: Package
+      env:
+        TAG: ${{ steps.meta.outputs.tag }}
+      run: |
+        set -euo pipefail
+        mkdir dist
+        cp out/arch/arm64/boot/Image dist/Image
+        cp out/arch/arm64/boot/Image AnyKernel3/
+        (cd AnyKernel3 && zip -qr9 ../dist/A04s-AnyKernel3.zip * -x .git README.md '*placeholder')
+        (cd dist && sha256sum Image A04s-AnyKernel3.zip > SHA256SUMS.txt)
+
+        susfs=$(sed -nE 's/^#define SUSFS_VERSION "(.*)".*/\1/p' include/linux/susfs.h)
+        [ "$susfs" = v2.4.0 ] || { echo "::error::Tree has SuSFS $susfs, expected v2.4.0"; exit 1; }
+        baseline=no
+        git merge-base --is-ancestor "$BASELINE_COMMIT" HEAD && baseline=yes
+        opt=-Os
+        grep -q '^CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y' out/.config && opt=-O2
+        printf '%s\n' \
+          "**Pre-release: not yet verified on a device.**" "" \
+          "- Built commit: $(git rev-parse --short=8 HEAD) ($opt)" \
+          "- Baseline commit: $BASELINE_COMMIT (included: $baseline)" \
+          "- BakaSU: $(git -C KernelSU describe --tags --always)" \
+          "- SuSFS: $susfs" "" \
+          "Before marking as a full release:" \
+          "- [ ] Touch works after the screen blanks" \
+          "- [ ] \`su\` works" \
+          "- [ ] \`dmesg\` is clean" > dist/notes.md
+
+    - uses: actions/upload-artifact@v7
+      with:
+        name: release-files
+        path: dist/
+        if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/download-artifact@v8
+      with:
+        name: release-files
+        path: dist
+
+    - name: Publish pre-release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ needs.build.outputs.tag }}
+        SHA: ${{ needs.build.outputs.sha }}
+      run: |
+        set -euo pipefail
+        # An existing tag must already point at the commit that was built.
+        tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha 2>/dev/null) || tagged=""
+        if [ -n "$tagged" ] && [ "$tagged" != "$SHA" ]; then
+          echo "::error::Tag $TAG points to another commit"; exit 1
+        fi
+        cd dist
+        gh release create "$TAG" Image A04s-AnyKernel3.zip SHA256SUMS.txt \
+          --repo "$GITHUB_REPOSITORY" --target "$SHA" --prerelease \
+          --title "A04s Kernel $TAG" --notes-file notes.md
